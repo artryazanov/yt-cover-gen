@@ -8,34 +8,34 @@
 
 ## Introduction
 
-**YouTube AI Cover Generator** (`artryazanov/yt-cover-gen`) is a framework-agnostic PHP package designed to automatically generate viral, high-CTR (Click-Through Rate) YouTube thumbnails from gameplay screenshots using generic AI models.
+**YouTube AI Cover Generator** (`artryazanov/yt-cover-gen`) is a framework-agnostic PHP package designed to automatically generate viral, high-CTR (Click-Through Rate) YouTube thumbnails from gameplay screenshots using Google Gemini multimodal AI models.
 
-It leverages powerful AI vision and image editing capabilities (Google Gemini) to analyze a screenshot, understand the context, and generate a stylized, professional-looking thumbnail with compelling text overlays and branding, strictly adhering to the game's art style.
+It leverages powerful AI vision and image editing capabilities to analyze a screenshot, understand the context, and generate a stylized, professional-looking thumbnail with compelling text overlays and branding, strictly adhering to the game's art style.
 
 ## Examples
 
 | Source | Result | Model |
 | :---: | :---: | :---: |
-| <img src="assets/example1-source.jpg" width="300"> | <img src="assets/example1-gemini-result.jpg" width="300"> | **Gemini**<br>`gemini-3-pro-image-preview` |
+| <img src="assets/example1-source.jpg" width="300"> | <img src="assets/example1-gemini-result.jpg" width="300"> | **Gemini**<br>`gemini-3-pro-image` |
 
 ## Features
 
-- **Framework Agnostic**: Can be used in any PHP 8.2+ project.
-- **Laravel Integration**: Includes a Service Provider, Facade-friendly architecture, and configuration publishing.
-- **Configurable Models**: Supports various Gemini models (`gemini-3.1-flash-image`, `gemini-3-pro-image`, etc.).
-- **Smart Text Generation**: If the input title is short (<= 5 words), it is used directly to save API tokens and time. If it is longer, a text LLM condenses it into a short, punchy 2-5 word clickbait phrase. Then a vision model renders the final thumbnail.
-- **Smart Logo Extraction**: Optionally pass an official game cover to accurately reproduce the game's logo in the thumbnail. The generator uses AI to extract a "clean" logo from the cover and caches it to prevent unwanted cover art elements from bleeding into the final thumbnail (supported by Gemini).
-- **Self-Correcting Validation Loop**: Automatically evaluates the generated thumbnail using a vision-language model to check for AI artifacts, spelling errors, and readability. If the thumbnail fails validation, it regenerates up to 3 times with specific correction instructions.
-- **Smart Image Processing**: Handles image resizing, format conversion, and Base64 encoding/decoding automatically using GD (no external binaries required).
-- **Prompt Engineering**: Built-in, battle-tested prompt templates optimized for high CTR.
+- **Framework Agnostic**: Can be used standalone in any PHP 8.2+ project via standard PSR interfaces.
+- **Laravel Integration**: Includes an optional Service Provider and configuration publishing.
+- **Configurable Models**: Supports `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image`, `gemini-3-pro-image` for image generation, and `gemini-4-argon` (default) or `gemini-3.1-pro-preview` for text generation and validation.
+- **Smart Text Generation**: If the input title is short (`<= 5` words), it is used directly to save API tokens and time. If it is longer, a text LLM condenses it into a short, punchy 2–5 word clickbait phrase before rendering the final thumbnail.
+- **Smart Logo Extraction**: Optionally pass an official game cover to accurately reproduce the game's logo in the thumbnail. The generator uses AI to isolate a clean logo from the cover and caches it by MD5 hash to prevent unwanted cover art elements from bleeding into the final thumbnail.
+- **Self-Correcting Validation Loop**: Automatically evaluates the generated thumbnail using a vision-language model to check for AI artifacts, spelling errors, and readability. If the thumbnail fails validation, it cleans up the rejected file and regenerates up to 3 times with specific correction instructions.
+- **Smart Image Processing**: Automatically center-crops images to the target aspect ratio (e.g. `16:9`, `9:16`, `1:1`) without geometric distortion, converts formats, detects real binary MIME types, and handles Base64 encoding/decoding using GD (no external binaries required).
+- **PSR-3 Logging Support**: Optionally accepts a `Psr\Log\LoggerInterface` to log validation retries and auxiliary API warnings.
+- **Prompt Engineering**: Built-in, battle-tested prompt templates optimized for high CTR (including automatic `360° Video` badge detection).
 
 ## Requirements
 
-- PHP 8.2 or higher
+- PHP 8.2 or higher (tested up to PHP 8.5)
 - `ext-gd` extension
 - `ext-json` extension
-- `gemini-api-php/client` (for Gemini driver)
-- PSR-17 and PSR-18 compatible HTTP client/factory (for Gemini driver)
+- PSR-17 and PSR-18 compatible HTTP client/factory (e.g. `guzzlehttp/guzzle` and `guzzlehttp/psr7`)
 
 ## Installation
 
@@ -60,20 +60,21 @@ composer require artryazanov/yt-cover-gen
     ```env
     # Gemini Configuration
     GEMINI_API_KEY=AIza...
-    YT_COVER_GEN_GEMINI_MODEL=gemini-3.1-flash-image
+    YT_COVER_GEN_GEMINI_MODEL=gemini-nano-banana-2.1
+    YT_COVER_GEN_GEMINI_TEXT_MODEL=gemini-4-argon
     YT_COVER_GEN_GEMINI_ASPECT_RATIO=16:9
     YT_COVER_GEN_GEMINI_RESOLUTION=1K
     ```
 
 ### Generic PHP
 
-For non-Laravel projects, you can use the `CoverGeneratorFactory` to instantiate generators directly.
+For non-Laravel projects, you can use `CoverGeneratorFactory` to instantiate the generator directly without any framework dependencies.
 
 ## Usage
 
 ### Basic Usage (Laravel)
 
-Inject the `CoverGeneratorInterface` into your class (Controller, Command, Job, etc.):
+Inject `CoverGeneratorInterface` (or `GeminiCoverGenerator`) into your class (Controller, Command, Job, etc.):
 
 ```php
 use Artryazanov\YtCoverGen\Contracts\CoverGeneratorInterface;
@@ -84,7 +85,7 @@ class CreateThumbnail
         private CoverGeneratorInterface $generator
     ) {}
 
-    public function handle()
+    public function handle(): void
     {
         $pathToScreenshot = '/path/to/screenshot.jpg';
         $gameName = 'Elden Ring';
@@ -104,17 +105,16 @@ class CreateThumbnail
 }
 ```
 
-### Advanced Usage (Generic PHP / Custom Configuration)
+### Advanced Usage (Standalone PHP / Custom Configuration)
 
-You can use the Factory to create generators with specific configurations on the fly.
-
-#### Google Gemini Example
-
-Gemini requires PSR-18 HTTP Client dependencies (e.g., Guzzle).
+You can use `CoverGeneratorFactory::createGemini()` with either enum instances or plain strings:
 
 ```php
 use Artryazanov\YtCoverGen\CoverGeneratorFactory;
+use Artryazanov\YtCoverGen\Enums\GeminiAspectRatioEnum;
 use Artryazanov\YtCoverGen\Enums\GeminiImageModelEnum;
+use Artryazanov\YtCoverGen\Enums\GeminiResolutionEnum;
+use Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum;
 use GuzzleHttp\Client;
 use GuzzleHttp\Psr7\HttpFactory;
 
@@ -123,35 +123,51 @@ $httpFactory = new HttpFactory();
 
 $generator = CoverGeneratorFactory::createGemini(
     'your-gemini-api-key',
-    $client,        // PSR-18 Client
-    $httpFactory,   // PSR-17 Request Factory
-    $httpFactory,   // PSR-17 Stream Factory
-    '/path/to/output/dir',
-    GeminiImageModelEnum::GEMINI_3_1_FLASH_IMAGE->value, // Optional custom image model
-    \Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum::GEMINI_3_1_PRO_PREVIEW->value, // Optional custom text model
-    '16:9',         // Optional custom aspect ratio
-    '1K'            // Optional custom resolution
+    $client,                                      // PSR-18 ClientInterface
+    $httpFactory,                                 // PSR-17 RequestFactoryInterface
+    $httpFactory,                                 // PSR-17 StreamFactoryInterface
+    '/path/to/output/dir',                        // Optional output directory (defaults to sys_get_temp_dir())
+    GeminiImageModelEnum::GEMINI_NANO_BANANA_2_1, // Optional image model (Enum or string)
+    GeminiTextModelEnum::GEMINI_4_ARGON,          // Optional text/validation model (Enum or string)
+    GeminiAspectRatioEnum::RATIO_16_9,            // Optional aspect ratio (Enum or string)
+    GeminiResolutionEnum::RES_1K,                 // Optional resolution (Enum or string)
+    $logger                                       // Optional PSR-3 LoggerInterface
 );
 
 $path = $generator->generate('screenshot.jpg', 'My Game', 'Awesome Video', 'cover.jpg');
 ```
 
-## Supported Models
+## Supported Enums & Options
 
-### Gemini Models
-The package includes an Enum `Artryazanov\YtCoverGen\Enums\GeminiImageModelEnum`:
-- `gemini-3.1-flash-image` (Default)
+### Image Models (`Artryazanov\YtCoverGen\Enums\GeminiImageModelEnum`)
+- `gemini-nano-banana-2.1` (Default)
+- `gemini-3.1-flash-image`
 - `gemini-3-pro-image`
 
-The package also includes an Enum `Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum` for text generation:
+### Text & Validation Models (`Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum`)
+- `gemini-4-argon` (Default)
 - `gemini-3.1-pro-preview`
 
-## Testing
+### Aspect Ratios (`Artryazanov\YtCoverGen\Enums\GeminiAspectRatioEnum`)
+- `16:9` (Default), `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, `3:2`, `2:3`, `5:4`, `4:5`, `4:1`, `1:4`, `8:1`, `1:8`
 
-Run the tests with:
+### Resolutions (`Artryazanov\YtCoverGen\Enums\GeminiResolutionEnum`)
+- `1K` (Default), `512`, `2K`, `4K`
+
+## Testing & Quality Checks
 
 ```bash
+# Run test suite
 composer test
+
+# Run test suite with code coverage
+composer test-coverage
+
+# Run PHPStan static analysis (Level 9)
+composer analyse
+
+# Check code style (Laravel Pint)
+composer lint
 ```
 
 ## License

@@ -1,9 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Artryazanov\YtCoverGen\Generators;
 
 use Artryazanov\YtCoverGen\Contracts\CoverGeneratorInterface;
 use Artryazanov\YtCoverGen\Support\ImageProcessor;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 
 abstract class AbstractCoverGenerator implements CoverGeneratorInterface
@@ -18,16 +21,20 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
 
     protected string $textModel;
 
+    protected ?LoggerInterface $logger;
+
     public function __construct(
         ImageProcessor $imageProcessor,
         string $outputPath,
         string $model,
-        string $textModel
+        string $textModel,
+        ?LoggerInterface $logger = null
     ) {
         $this->imageProcessor = $imageProcessor;
         $this->outputPath = $outputPath;
         $this->model = $model;
         $this->textModel = $textModel;
+        $this->logger = $logger;
     }
 
     public function generate(string $imagePath, string $gameName, string $videoDescription, ?string $gameCoverPath = null): string
@@ -36,15 +43,19 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
             throw new RuntimeException("Image file not found: $imagePath");
         }
 
-        $wordCount = count(preg_split('/\s+/u', trim($videoDescription), -1, PREG_SPLIT_NO_EMPTY));
+        $words = preg_split('/\s+/u', trim($videoDescription), -1, PREG_SPLIT_NO_EMPTY);
+        $wordCount = is_array($words) ? count($words) : 0;
+
         if ($wordCount <= self::MAX_WORDS_FOR_DIRECT_OUTPUT) {
             $shortTitle = $videoDescription;
         } else {
             $shortTitle = $this->generateShortTitle($gameName, $videoDescription);
         }
 
-        if ($gameCoverPath) {
+        if ($gameCoverPath !== null && $gameCoverPath !== '') {
             $gameCoverPath = $this->getCleanLogo($gameCoverPath);
+        } else {
+            $gameCoverPath = null;
         }
 
         $prompt = $this->buildPrompt($gameName, $shortTitle, $videoDescription, $gameCoverPath);
@@ -55,6 +66,10 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
         $generatedImagePath = '';
 
         while ($attempts < $maxAttempts) {
+            if ($generatedImagePath !== '' && file_exists($generatedImagePath)) {
+                @unlink($generatedImagePath);
+            }
+
             $currentPrompt = $prompt;
             if ($remarks !== '') {
                 $currentPrompt .= "\n\nIMPORTANT: The previous generation had the following issues. Please FIX them:\n".$remarks;
@@ -64,12 +79,16 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
 
             $validationResult = $this->validateGeneratedCover($generatedImagePath, $gameName, $shortTitle);
 
-            if (! empty($validationResult['is_valid'])) {
+            if ($validationResult['is_valid']) {
                 return $generatedImagePath;
             }
 
-            $remarks = $validationResult['remarks'] ?? '';
+            $remarks = $validationResult['remarks'];
             $attempts++;
+
+            $this->logger?->warning("Generated cover failed validation (attempt {$attempts}/{$maxAttempts})", [
+                'remarks' => $remarks,
+            ]);
         }
 
         return $generatedImagePath;
@@ -81,6 +100,9 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
 
     abstract protected function doGenerate(string $imagePath, string $prompt, ?string $gameCoverPath = null): string;
 
+    /**
+     * @return array{is_valid: bool, remarks: string}
+     */
     abstract protected function validateGeneratedCover(string $generatedImagePath, string $gameName, string $shortTitle): array;
 
     protected function getShortTitleSystemPrompt(string $gameName, string $videoDescription): string
@@ -93,17 +115,23 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
 
     abstract protected function generateCleanLogo(string $originalLogoPath, string $cachePath): string;
 
-    protected function getCleanLogo(string $originalLogoPath): string
+    protected function getCleanLogo(string $originalLogoPath): ?string
     {
         if (! file_exists($originalLogoPath)) {
-            return $originalLogoPath;
+            $this->logger?->warning("Game cover file not found, skipping logo reference: {$originalLogoPath}");
+
+            return null;
         }
 
-        $hash = md5_file($originalLogoPath);
-        $logosDir = rtrim($this->outputPath, '/').'/logos';
+        $hash = @md5_file($originalLogoPath);
+        if ($hash === false) {
+            throw new RuntimeException("Failed to calculate hash for logo file: {$originalLogoPath}");
+        }
 
-        if (! is_dir($logosDir)) {
-            mkdir($logosDir, 0775, true);
+        $logosDir = rtrim($this->outputPath, '/\\').'/logos';
+
+        if (! is_dir($logosDir) && ! @mkdir($logosDir, 0775, true) && ! is_dir($logosDir)) {
+            throw new RuntimeException("Failed to create logos cache directory: {$logosDir}");
         }
 
         $cachePath = $logosDir.'/'.$hash.'.jpg';

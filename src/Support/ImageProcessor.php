@@ -1,7 +1,10 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Artryazanov\YtCoverGen\Support;
 
+use GdImage;
 use RuntimeException;
 
 class ImageProcessor
@@ -9,77 +12,72 @@ class ImageProcessor
     private const IMAGE_FORMAT = 'jpeg';
 
     /**
-     * Ensure the image is in 16:9 aspect ratio and save it.
+     * Ensure the image matches the target aspect ratio (using center-crop) and save it.
      *
      * @param  string  $imageData  Binary image data.
      * @param  string  $outputPath  Directory to save the image to.
      * @param  string|null  $filename  Optional filename.
+     * @param  string  $aspectRatio  Target aspect ratio (e.g. '16:9', '9:16', '1:1').
      * @return string Full path to the saved image.
      */
-    public function processAndSave(string $imageData, string $outputPath, ?string $filename = null): string
-    {
-        // Convert binary image data to an image resource
+    public function processAndSave(
+        string $imageData,
+        string $outputPath,
+        ?string $filename = null,
+        string $aspectRatio = '16:9'
+    ): string {
         $src = @imagecreatefromstring($imageData);
         if ($src === false) {
             throw new RuntimeException('Failed to create image from provided data');
         }
 
-        $width = imagesx($src);
-        $height = imagesy($src); // Corrected from imagesx to imagesy
+        $srcWidth = max(1, imagesx($src));
+        $srcHeight = max(1, imagesy($src));
 
-        // Create a truecolor canvas and fill with white (to handle PNG transparency if source was PNG)
-        // Check if we need to resize to 16:9 or just process it
-        // The original code calculated new height for 16:9 based on width
-        $newHeight = (int) round($width * 9 / 16);
+        [$ratioW, $ratioH] = $this->parseAspectRatio($aspectRatio);
+        $targetRatio = $ratioW / $ratioH;
+        $srcRatio = $srcWidth / $srcHeight;
 
-        // If the original image is already 16:9 (roughly), we might not need to crop/resize,
-        // but the AI might return non-16:9 if not strictly enforced, so we enforce it.
+        if ($srcRatio > $targetRatio) {
+            $cropHeight = $srcHeight;
+            $cropWidth = max(1, (int) round($srcHeight * $targetRatio));
+            $srcX = (int) floor(($srcWidth - $cropWidth) / 2);
+            $srcY = 0;
+        } else {
+            $cropWidth = $srcWidth;
+            $cropHeight = max(1, (int) round($srcWidth / $targetRatio));
+            $srcX = 0;
+            $srcY = (int) floor(($srcHeight - $cropHeight) / 2);
+        }
 
-        $dst = imagecreatetruecolor($width, $newHeight);
+        $dst = imagecreatetruecolor($cropWidth, $cropHeight);
+        if ($dst === false) {
+            unset($src);
+            throw new RuntimeException('Failed to allocate canvas for processed image');
+        }
+
         $white = imagecolorallocate($dst, 255, 255, 255);
-        imagefilledrectangle($dst, 0, 0, $width, $newHeight, $white);
+        if ($white !== false) {
+            imagefilledrectangle($dst, 0, 0, $cropWidth, $cropHeight, $white);
+        }
         imagealphablending($dst, true);
 
-        // Copy original image onto the background, resizing/resampling if needed to fit key area
-        // The original code did a simple copyresampled to fit the width and new height
         imagecopyresampled(
-            $dst,    // destination image
-            $src,    // source image
-            0, 0, 0, 0,   // destination x, y, source x, y
-            $width,       // destination width
-            $newHeight,   // destination height
-            $width,       // source width
-            imagesy($src) // source height
+            $dst,
+            $src,
+            0,
+            0,
+            $srcX,
+            $srcY,
+            $cropWidth,
+            $cropHeight,
+            $cropWidth,
+            $cropHeight
         );
 
-        // Encode as JPEG into memory
-        ob_start();
-        imagejpeg($dst, null, 90);
-        $resultData = ob_get_clean();
+        unset($src);
 
-        // Free resources
-        imagedestroy($src);
-        imagedestroy($dst);
-
-        // Generate filename if not provided
-        if (! $filename) {
-            $filename = 'cover_'.time().'_'.uniqid().'.'.self::IMAGE_FORMAT;
-        }
-
-        // Ensure directory exists
-        if (! is_dir($outputPath)) {
-            mkdir($outputPath, 0775, true);
-        }
-
-        $fullPath = rtrim($outputPath, '/').'/'.$filename;
-
-        if (file_put_contents($fullPath, $resultData) === false) {
-            throw new RuntimeException("Failed to save image to {$fullPath}");
-        }
-
-        @chmod($fullPath, 0664);
-
-        return $fullPath;
+        return $this->saveGdImage($dst, $outputPath, $filename, 'cover');
     }
 
     /**
@@ -97,29 +95,7 @@ class ImageProcessor
             throw new RuntimeException('Failed to create image from provided data');
         }
 
-        ob_start();
-        imagejpeg($src, null, 90);
-        $resultData = ob_get_clean();
-
-        imagedestroy($src);
-
-        if (! $filename) {
-            $filename = 'raw_'.time().'_'.uniqid().'.'.self::IMAGE_FORMAT;
-        }
-
-        if (! is_dir($outputPath)) {
-            mkdir($outputPath, 0775, true);
-        }
-
-        $fullPath = rtrim($outputPath, '/').'/'.$filename;
-
-        if (file_put_contents($fullPath, $resultData) === false) {
-            throw new RuntimeException("Failed to save image to {$fullPath}");
-        }
-
-        @chmod($fullPath, 0664);
-
-        return $fullPath;
+        return $this->saveGdImage($src, $outputPath, $filename, 'raw');
     }
 
     /**
@@ -140,6 +116,13 @@ class ImageProcessor
      */
     public function getMimeType(string $path): string
     {
+        if (is_file($path) && filesize($path) > 0) {
+            $info = @getimagesize($path);
+            if (is_array($info) && ! empty($info['mime'])) {
+                return $info['mime'];
+            }
+        }
+
         $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
 
         return match ($extension) {
@@ -148,5 +131,57 @@ class ImageProcessor
             'webp' => 'image/webp',
             default => 'image/jpeg',
         };
+    }
+
+    /**
+     * Parse an aspect ratio string like "16:9" into positive width and height integers.
+     *
+     * @return array{int, int}
+     */
+    private function parseAspectRatio(string $aspectRatio): array
+    {
+        if (preg_match('/^(\d+)\s*:\s*(\d+)$/', trim($aspectRatio), $matches)) {
+            $w = (int) $matches[1];
+            $h = (int) $matches[2];
+            if ($w > 0 && $h > 0) {
+                return [$w, $h];
+            }
+        }
+
+        return [16, 9];
+    }
+
+    /**
+     * Encode GdImage as JPEG and write it to disk.
+     */
+    private function saveGdImage(GdImage $image, string $outputPath, ?string $filename, string $prefix): string
+    {
+        ob_start();
+        imagejpeg($image, null, 90);
+        $resultData = ob_get_clean();
+
+        unset($image);
+
+        if (! is_string($resultData) || $resultData === '') {
+            throw new RuntimeException('Failed to encode image as JPEG');
+        }
+
+        if (! $filename) {
+            $filename = $prefix.'_'.time().'_'.uniqid().'.'.self::IMAGE_FORMAT;
+        }
+
+        if (! is_dir($outputPath) && ! @mkdir($outputPath, 0775, true) && ! is_dir($outputPath)) {
+            throw new RuntimeException("Failed to create directory {$outputPath}");
+        }
+
+        $fullPath = rtrim($outputPath, '/\\').'/'.$filename;
+
+        if (@file_put_contents($fullPath, $resultData) === false) {
+            throw new RuntimeException("Failed to save image to {$fullPath}");
+        }
+
+        @chmod($fullPath, 0664);
+
+        return $fullPath;
     }
 }

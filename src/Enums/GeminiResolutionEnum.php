@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Artryazanov\YtCoverGen\Enums;
 
 enum GeminiResolutionEnum: string

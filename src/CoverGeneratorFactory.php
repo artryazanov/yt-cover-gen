@@ -1,12 +1,19 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Artryazanov\YtCoverGen;
 
+use Artryazanov\YtCoverGen\Enums\GeminiAspectRatioEnum;
+use Artryazanov\YtCoverGen\Enums\GeminiImageModelEnum;
+use Artryazanov\YtCoverGen\Enums\GeminiResolutionEnum;
+use Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum;
 use Artryazanov\YtCoverGen\Generators\GeminiCoverGenerator;
 use Artryazanov\YtCoverGen\Support\ImageProcessor;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Log\LoggerInterface;
 
 class CoverGeneratorFactory
 {
@@ -16,10 +23,11 @@ class CoverGeneratorFactory
         RequestFactoryInterface $requestFactory,
         StreamFactoryInterface $streamFactory,
         ?string $outputPath = null,
-        ?string $model = null,
-        ?string $textModel = null,
-        ?string $aspectRatio = null,
-        ?string $resolution = null
+        GeminiImageModelEnum|string|null $model = null,
+        GeminiTextModelEnum|string|null $textModel = null,
+        GeminiAspectRatioEnum|string|null $aspectRatio = null,
+        GeminiResolutionEnum|string|null $resolution = null,
+        ?LoggerInterface $logger = null
     ): GeminiCoverGenerator {
         $imageProcessor = new ImageProcessor;
 
@@ -33,7 +41,8 @@ class CoverGeneratorFactory
             $streamFactory,
             $apiKey,
             $aspectRatio,
-            $resolution
+            $resolution,
+            $logger
         );
     }
 }

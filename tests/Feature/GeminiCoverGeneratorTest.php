@@ -3,12 +3,14 @@
 use Artryazanov\YtCoverGen\Exceptions\GeminiResponseException;
 use Artryazanov\YtCoverGen\Generators\GeminiCoverGenerator;
 use Artryazanov\YtCoverGen\Support\ImageProcessor;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
+use Psr\Log\LoggerInterface;
 
 beforeEach(function () {
     $this->httpClient = Mockery::mock(ClientInterface::class);
@@ -22,7 +24,7 @@ beforeEach(function () {
     $this->dummyImage = $this->tempDir.'/input.jpg';
     $img = imagecreatetruecolor(50, 50);
     imagejpeg($img, $this->dummyImage);
-    imagedestroy($img);
+    unset($img);
 
     $validationJsonResponse = json_encode([
         'candidates' => [
@@ -44,16 +46,23 @@ beforeEach(function () {
 
 afterEach(function () {
     if (is_dir($this->tempDir.'/logos')) {
-        array_map('unlink', glob($this->tempDir.'/logos/*'));
+        $logoFiles = glob($this->tempDir.'/logos/*');
+        if (is_array($logoFiles)) {
+            array_map('unlink', $logoFiles);
+        }
         rmdir($this->tempDir.'/logos');
     }
     $files = glob($this->tempDir.'/*');
-    foreach ($files as $file) {
-        if (is_file($file)) {
-            unlink($file);
+    if (is_array($files)) {
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
         }
     }
-    rmdir($this->tempDir);
+    if (is_dir($this->tempDir)) {
+        rmdir($this->tempDir);
+    }
 });
 
 it('throws exception if image missing', function () {
@@ -61,7 +70,7 @@ it('throws exception if image missing', function () {
         $this->imageProcessor,
         $this->tempDir,
         null,
-        null, // textModel
+        null,
         $this->httpClient,
         $this->requestFactory,
         $this->streamFactory,
@@ -70,36 +79,40 @@ it('throws exception if image missing', function () {
     $generator->generate('missing.jpg', 'G', 'D');
 })->throws(RuntimeException::class, 'Image file not found');
 
-it('generates cover using Gemini Beta API', function () {
+it('generates cover using Gemini Beta API with x-goog-api-key header', function () {
     $generator = new GeminiCoverGenerator(
         $this->imageProcessor,
         $this->tempDir,
-        'gemini-3.1-flash-image',
-        'gemini-3.1-pro-preview',
+        null, // defaults to gemini-nano-banana-2.1
+        null, // defaults to gemini-4-argon
         $this->httpClient,
         $this->requestFactory,
         $this->streamFactory,
         'test-api-key'
     );
 
-    // Prepare Request Mock
     $request = Mockery::mock(RequestInterface::class);
     $request->shouldReceive('withHeader')->with('Content-Type', 'application/json')->andReturnSelf();
+    $request->shouldReceive('withHeader')->with('x-goog-api-key', 'test-api-key')->andReturnSelf();
     $request->shouldReceive('withBody')->andReturnSelf();
 
     $this->requestFactory->shouldReceive('createRequest')
-        ->with('POST', Mockery::pattern('/gemini-.+:generateContent/'))
+        ->with('POST', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-argon:generateContent')
+        ->twice()
+        ->andReturn($request);
+
+    $this->requestFactory->shouldReceive('createRequest')
+        ->with('POST', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent')
+        ->once()
         ->andReturn($request);
 
     $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
 
-    // Prepare Response Mock
-    // Create valid image data
     $img = imagecreatetruecolor(10, 10);
     ob_start();
     imagejpeg($img);
     $realImageData = ob_get_clean();
-    imagedestroy($img);
+    unset($img);
     $b64 = base64_encode($realImageData);
 
     $jsonResponse = json_encode([
@@ -126,7 +139,6 @@ it('generates cover using Gemini Beta API', function () {
     $response->shouldReceive('getStatusCode')->andReturn(200);
     $response->shouldReceive('getBody')->andReturn($responseBody);
 
-    // Text response mock
     $textJsonResponse = json_encode([
         'candidates' => [
             [
@@ -167,24 +179,22 @@ it('generates cover using Gemini Beta API and includes 360 badge prompt when req
         'test-api-key'
     );
 
-    // Prepare Request Mock
     $request = Mockery::mock(RequestInterface::class);
     $request->shouldReceive('withHeader')->with('Content-Type', 'application/json')->andReturnSelf();
+    $request->shouldReceive('withHeader')->with('x-goog-api-key', 'test-api-key')->andReturnSelf();
     $request->shouldReceive('withBody')->andReturnSelf();
 
     $this->requestFactory->shouldReceive('createRequest')
-        ->with('POST', Mockery::pattern('/gemini-.+:generateContent/'))
+        ->with('POST', Mockery::pattern('/gemini-.+:generateContent$/'))
         ->andReturn($request);
 
     $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
 
-    // Prepare Response Mock
-    // Create valid image data
     $img = imagecreatetruecolor(10, 10);
     ob_start();
     imagejpeg($img);
     $realImageData = ob_get_clean();
-    imagedestroy($img);
+    unset($img);
     $b64 = base64_encode($realImageData);
 
     $jsonResponse = json_encode([
@@ -211,7 +221,6 @@ it('generates cover using Gemini Beta API and includes 360 badge prompt when req
     $response->shouldReceive('getStatusCode')->andReturn(200);
     $response->shouldReceive('getBody')->andReturn($responseBody);
 
-    // Text response mock
     $textJsonResponse = json_encode([
         'candidates' => [
             [
@@ -245,11 +254,11 @@ it('throws exception if client or api key is missing', function () {
         $this->imageProcessor,
         $this->tempDir,
         null,
-        null, // textModel
-        null, // httpClient
+        null,
+        null,
         $this->requestFactory,
         $this->streamFactory,
-        null // api key
+        null
     );
     $generator->generate($this->dummyImage, 'G', 'D');
 })->throws(RuntimeException::class, 'PSR Client and API Key required for Gemini models.');
@@ -266,29 +275,27 @@ it('generates cover using Gemini Beta API with game cover reference', function (
         'test-api-key'
     );
 
-    // Create a dummy game cover image
     $gameCoverPath = $this->tempDir.'/game_cover.png';
     $img = imagecreatetruecolor(20, 20);
     imagepng($img, $gameCoverPath);
-    imagedestroy($img);
+    unset($img);
 
-    // Prepare Request Mock
     $request = Mockery::mock(RequestInterface::class);
     $request->shouldReceive('withHeader')->with('Content-Type', 'application/json')->andReturnSelf();
+    $request->shouldReceive('withHeader')->with('x-goog-api-key', 'test-api-key')->andReturnSelf();
     $request->shouldReceive('withBody')->andReturnSelf();
 
     $this->requestFactory->shouldReceive('createRequest')
-        ->with('POST', Mockery::pattern('/gemini-.+:generateContent/'))
+        ->with('POST', Mockery::pattern('/gemini-.+:generateContent$/'))
         ->andReturn($request);
 
     $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
 
-    // Prepare Response Mock
     $img = imagecreatetruecolor(10, 10);
     ob_start();
     imagejpeg($img);
     $realImageData = ob_get_clean();
-    imagedestroy($img);
+    unset($img);
     $b64 = base64_encode($realImageData);
 
     $jsonResponse = json_encode([
@@ -315,7 +322,6 @@ it('generates cover using Gemini Beta API with game cover reference', function (
     $response->shouldReceive('getStatusCode')->andReturn(200);
     $response->shouldReceive('getBody')->andReturn($responseBody);
 
-    // Text response mock
     $textJsonResponse = json_encode([
         'candidates' => [
             [
@@ -356,28 +362,24 @@ it('handles gif and webp extensions and handles clickbait error', function () {
         'test-api-key'
     );
 
-    // Dummy images
     $gifImage = $this->tempDir.'/input.gif';
     $img = imagecreatetruecolor(10, 10);
     imagegif($img, $gifImage);
 
     $webpCover = $this->tempDir.'/cover.webp';
-    // Just empty file for extension check
     file_put_contents($webpCover, 'fake webp');
 
-    // Prepare Request Mock
     $request = Mockery::mock(RequestInterface::class);
-    $request->shouldReceive('withHeader')->with('Content-Type', 'application/json')->andReturnSelf();
+    $request->shouldReceive('withHeader')->andReturnSelf();
     $request->shouldReceive('withBody')->andReturnSelf();
 
     $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
     $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
 
-    // Prepare Response Mock (Image generation)
     ob_start();
     imagejpeg($img);
     $realImageData = ob_get_clean();
-    imagedestroy($img);
+    unset($img);
     $b64 = base64_encode($realImageData);
 
     $jsonResponse = json_encode([
@@ -417,7 +419,7 @@ it('handles gif and webp extensions and handles clickbait error', function () {
     expect(file_exists($path))->toBeTrue();
 });
 
-it('retries generation when validation fails', function () {
+it('retries generation when validation fails and deletes rejected file', function () {
     $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'test-api-key');
     $request = Mockery::mock(RequestInterface::class);
     $request->shouldReceive('withHeader')->andReturnSelf();
@@ -429,7 +431,7 @@ it('retries generation when validation fails', function () {
     ob_start();
     imagejpeg($img);
     $b64 = base64_encode(ob_get_clean());
-    imagedestroy($img);
+    unset($img);
     $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
     $responseBody = Mockery::mock(StreamInterface::class);
     $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
@@ -457,11 +459,14 @@ it('retries generation when validation fails', function () {
 
     $path = $generator->generate($this->dummyImage, 'GameName', 'This is a very long description that triggers title generation');
     expect(file_exists($path))->toBeTrue();
+
+    // Only input.jpg and the final valid cover should exist in tempDir
+    $generatedFiles = glob($this->tempDir.'/gemini_beta_*.jpg');
+    expect($generatedFiles)->toHaveCount(1);
 });
 
-it('handles missing game cover gracefully', function () {
-    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
-
+it('skips thinking parts and parses markdown-fenced validation JSON', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'test-api-key');
     $request = Mockery::mock(RequestInterface::class);
     $request->shouldReceive('withHeader')->andReturnSelf();
     $request->shouldReceive('withBody')->andReturnSelf();
@@ -472,7 +477,73 @@ it('handles missing game cover gracefully', function () {
     ob_start();
     imagejpeg($img);
     $b64 = base64_encode(ob_get_clean());
-    imagedestroy($img);
+    unset($img);
+
+    $imageResponseWithThought = json_encode([
+        'candidates' => [
+            [
+                'content' => [
+                    'parts' => [
+                        ['thought' => true, 'text' => 'Thinking about composition...'],
+                        ['inline_data' => ['mime_type' => 'image/jpeg', 'data' => $b64]],
+                    ],
+                ],
+            ],
+        ],
+    ]);
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn($imageResponseWithThought);
+    $response = Mockery::mock(ResponseInterface::class);
+    $response->shouldReceive('getStatusCode')->andReturn(200);
+    $response->shouldReceive('getBody')->andReturn($responseBody);
+
+    $valFailMarkdownJson = json_encode([
+        'candidates' => [
+            [
+                'content' => [
+                    'parts' => [
+                        ['thought' => true, 'text' => 'Checking spelling...'],
+                        ['text' => "```json\n{\"is_valid\": false, \"remarks\": \"Fix typo\"}\n```"],
+                    ],
+                ],
+            ],
+        ],
+    ]);
+    $valFailBody = Mockery::mock(StreamInterface::class);
+    $valFailBody->shouldReceive('getContents')->andReturn($valFailMarkdownJson);
+    $valFail = Mockery::mock(ResponseInterface::class);
+    $valFail->shouldReceive('getStatusCode')->andReturn(200);
+    $valFail->shouldReceive('getBody')->andReturn($valFailBody);
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->times(4)
+        ->andReturn($response, $valFail, $response, $this->validationResponse);
+
+    $path = $generator->generate($this->dummyImage, 'GameName', 'Short title');
+    expect(file_exists($path))->toBeTrue();
+});
+
+it('handles missing game cover gracefully without adding second image instruction to prompt', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+
+    $capturedBodies = [];
+    $this->streamFactory->shouldReceive('createStream')
+        ->andReturnUsing(function (string $content) use (&$capturedBodies) {
+            $capturedBodies[] = $content;
+
+            return Mockery::mock(StreamInterface::class);
+        });
+
+    $img = imagecreatetruecolor(10, 10);
+    ob_start();
+    imagejpeg($img);
+    $b64 = base64_encode(ob_get_clean());
+    unset($img);
     $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
     $responseBody = Mockery::mock(StreamInterface::class);
     $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
@@ -484,6 +555,7 @@ it('handles missing game cover gracefully', function () {
 
     $path = $generator->generate($this->dummyImage, 'G', 'D', '/path/to/missing/cover.png');
     expect(file_exists($path))->toBeTrue();
+    expect($capturedBodies[0])->not->toContain('I have provided a second image');
 });
 
 it('uses cached game cover logo if it exists', function () {
@@ -499,7 +571,7 @@ it('uses cached game cover logo if it exists', function () {
     ob_start();
     imagejpeg($img);
     $b64 = base64_encode(ob_get_clean());
-    imagedestroy($img);
+    unset($img);
     $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
     $responseBody = Mockery::mock(StreamInterface::class);
     $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
@@ -512,11 +584,12 @@ it('uses cached game cover logo if it exists', function () {
     $gameCoverPath = $this->tempDir.'/game_cover_cache.png';
     $img2 = imagecreatetruecolor(20, 20);
     imagepng($img2, $gameCoverPath);
-    imagedestroy($img2);
+    unset($img2);
 
     $path1 = $generator->generate($this->dummyImage, 'G', 'D', $gameCoverPath);
     $path2 = $generator->generate($this->dummyImage, 'G', 'D', $gameCoverPath);
     expect(file_exists($path1))->toBeTrue();
+    expect(file_exists($path2))->toBeTrue();
 });
 
 it('returns generated image even if validation fails 3 times', function () {
@@ -531,7 +604,7 @@ it('returns generated image even if validation fails 3 times', function () {
     ob_start();
     imagejpeg($img);
     $b64 = base64_encode(ob_get_clean());
-    imagedestroy($img);
+    unset($img);
     $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
     $responseBody = Mockery::mock(StreamInterface::class);
     $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
@@ -546,9 +619,8 @@ it('returns generated image even if validation fails 3 times', function () {
     $valFail->shouldReceive('getStatusCode')->andReturn(200);
     $valFail->shouldReceive('getBody')->andReturn($valFailBody);
 
-    // 3 iterations = 3 validation failures
     $this->httpClient->shouldReceive('sendRequest')
-        ->times(6) // generate + validate = 2 calls per iteration * 3 iterations
+        ->times(6)
         ->andReturn($response, $valFail, $response, $valFail, $response, $valFail);
 
     $path = $generator->generate($this->dummyImage, 'G', 'D');
@@ -573,3 +645,256 @@ it('throws exception on Gemini API error', function () {
 
     $generator->generate($this->dummyImage, 'G', 'D');
 })->throws(GeminiResponseException::class, 'Gemini API Error: Internal Server Error');
+
+it('wraps PSR-18 ClientExceptionInterface into GeminiResponseException', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+    $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
+
+    $clientException = new class('Connection timed out') extends Exception implements ClientExceptionInterface {};
+    $this->httpClient->shouldReceive('sendRequest')->once()->andThrow($clientException);
+
+    $generator->generate($this->dummyImage, 'G', 'D');
+})->throws(GeminiResponseException::class, 'Gemini HTTP Client Error: Connection timed out');
+
+it('throws exception when requestFactory or streamFactory is missing', function () {
+    $generator = new GeminiCoverGenerator(
+        $this->imageProcessor,
+        $this->tempDir,
+        null,
+        null,
+        $this->httpClient,
+        null,
+        null,
+        'key'
+    );
+
+    $generator->generate($this->dummyImage, 'G', 'D');
+})->throws(RuntimeException::class, 'PSR RequestFactory and StreamFactory required for Gemini models.');
+
+it('throws exception when no image is found in Gemini response', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+    $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
+
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn(json_encode(['candidates' => [['content' => ['parts' => [['text' => 'only text']]]]]]));
+    $response = Mockery::mock(ResponseInterface::class);
+    $response->shouldReceive('getStatusCode')->andReturn(200);
+    $response->shouldReceive('getBody')->andReturn($responseBody);
+
+    $this->httpClient->shouldReceive('sendRequest')->once()->andReturn($response);
+
+    $generator->generate($this->dummyImage, 'G', 'D');
+})->throws(GeminiResponseException::class, 'No image found in Gemini Beta response');
+
+it('throws exception on logo extraction API error or missing image', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+    $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
+
+    $gameCoverPath = $this->tempDir.'/logo_error.png';
+    $img = imagecreatetruecolor(10, 10);
+    imagepng($img, $gameCoverPath);
+    unset($img);
+
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn('Bad Gateway');
+    $response = Mockery::mock(ResponseInterface::class);
+    $response->shouldReceive('getStatusCode')->andReturn(502);
+    $response->shouldReceive('getBody')->andReturn($responseBody);
+
+    $this->httpClient->shouldReceive('sendRequest')->once()->andReturn($response);
+
+    $generator->generate($this->dummyImage, 'G', 'D', $gameCoverPath);
+})->throws(GeminiResponseException::class, 'Gemini API Error (Logo Extraction): Bad Gateway');
+
+it('handles network and HTTP errors gracefully in short title and validation steps', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+    $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
+
+    $img = imagecreatetruecolor(10, 10);
+    ob_start();
+    imagejpeg($img);
+    $b64 = base64_encode(ob_get_clean());
+    unset($img);
+    $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse = Mockery::mock(ResponseInterface::class);
+    $imageResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse->shouldReceive('getBody')->andReturn($responseBody);
+
+    $valErrorResponse = Mockery::mock(ResponseInterface::class);
+    $valErrorResponse->shouldReceive('getStatusCode')->andReturn(500);
+
+    $clientException = new class('Network glitch') extends Exception implements ClientExceptionInterface {};
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->once()
+        ->andThrow($clientException);
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->twice()
+        ->andReturn($imageResponse, $valErrorResponse);
+
+    $path = $generator->generate($this->dummyImage, 'G', 'A very long description with more than five words');
+    expect(file_exists($path))->toBeTrue();
+});
+
+it('throws exception when logo extraction response contains no image', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+    $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
+
+    $gameCoverPath = $this->tempDir.'/logo_empty.png';
+    $img = imagecreatetruecolor(10, 10);
+    imagepng($img, $gameCoverPath);
+    unset($img);
+
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn(json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => 'invalid']]]]]]));
+    $response = Mockery::mock(ResponseInterface::class);
+    $response->shouldReceive('getStatusCode')->andReturn(200);
+    $response->shouldReceive('getBody')->andReturn($responseBody);
+
+    $this->httpClient->shouldReceive('sendRequest')->once()->andReturn($response);
+
+    $generator->generate($this->dummyImage, 'G', 'D', $gameCoverPath);
+})->throws(GeminiResponseException::class, 'No image found in Gemini Beta response during logo extraction');
+
+it('handles validation network exception and invalid JSON response and logs warnings via PSR-3 logger', function () {
+    $logger = Mockery::mock(LoggerInterface::class);
+    $logger->shouldReceive('warning')->atLeast()->once();
+
+    $_ENV['YT_COVER_GEN_GEMINI_ASPECT_RATIO'] = '1:1';
+    $_ENV['YT_COVER_GEN_GEMINI_RESOLUTION'] = '2K';
+
+    $generator = new GeminiCoverGenerator(
+        $this->imageProcessor,
+        $this->tempDir,
+        null,
+        null,
+        $this->httpClient,
+        $this->requestFactory,
+        $this->streamFactory,
+        'key',
+        null,
+        null,
+        $logger
+    );
+
+    unset($_ENV['YT_COVER_GEN_GEMINI_ASPECT_RATIO'], $_ENV['YT_COVER_GEN_GEMINI_RESOLUTION']);
+
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+    $this->streamFactory->shouldReceive('createStream')->andReturn(Mockery::mock(StreamInterface::class));
+
+    $img = imagecreatetruecolor(20, 20);
+    ob_start();
+    imagejpeg($img);
+    $b64 = base64_encode(ob_get_clean());
+    unset($img);
+    $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
+    $responseBody1 = Mockery::mock(StreamInterface::class);
+    $responseBody1->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse1 = Mockery::mock(ResponseInterface::class);
+    $imageResponse1->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse1->shouldReceive('getBody')->andReturn($responseBody1);
+
+    $clientException = new class('Validation timeout') extends Exception implements ClientExceptionInterface {};
+
+    // First generate() call: validation throws ClientExceptionInterface -> falls back to valid
+    $this->httpClient->shouldReceive('sendRequest')
+        ->once()
+        ->andReturn($imageResponse1);
+    $this->httpClient->shouldReceive('sendRequest')
+        ->once()
+        ->andThrow($clientException);
+
+    $path1 = $generator->generate($this->dummyImage, 'G', 'Short', '/non/existent/cover.png');
+    expect(file_exists($path1))->toBeTrue();
+
+    // Second generate() call: validation returns malformed JSON -> falls back to valid
+    $responseBody2 = Mockery::mock(StreamInterface::class);
+    $responseBody2->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse2 = Mockery::mock(ResponseInterface::class);
+    $imageResponse2->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse2->shouldReceive('getBody')->andReturn($responseBody2);
+
+    $malformedValBody = Mockery::mock(StreamInterface::class);
+    $malformedValBody->shouldReceive('getContents')->andReturn(json_encode(['candidates' => [['content' => ['parts' => [['text' => 'not json at all']]]]]]));
+    $malformedValResponse = Mockery::mock(ResponseInterface::class);
+    $malformedValResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $malformedValResponse->shouldReceive('getBody')->andReturn($malformedValBody);
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->twice()
+        ->andReturn($imageResponse2, $malformedValResponse);
+
+    $path2 = $generator->generate($this->dummyImage, 'G', 'Short');
+    expect(file_exists($path2))->toBeTrue();
+
+    // Third generate() call: responses missing candidates/content/parts structure
+    $emptyCandidatesBody = Mockery::mock(StreamInterface::class);
+    $emptyCandidatesBody->shouldReceive('getContents')->andReturn(json_encode([]));
+    $emptyCandidatesResponse = Mockery::mock(ResponseInterface::class);
+    $emptyCandidatesResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $emptyCandidatesResponse->shouldReceive('getBody')->andReturn($emptyCandidatesBody);
+
+    $missingContentBody = Mockery::mock(StreamInterface::class);
+    $missingContentBody->shouldReceive('getContents')->andReturn(json_encode(['candidates' => [[]]]));
+    $missingContentResponse = Mockery::mock(ResponseInterface::class);
+    $missingContentResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $missingContentResponse->shouldReceive('getBody')->andReturn($missingContentBody);
+
+    $missingPartsBody = Mockery::mock(StreamInterface::class);
+    $missingPartsBody->shouldReceive('getContents')->andReturn(json_encode(['candidates' => [['content' => []]]]));
+    $missingPartsResponse = Mockery::mock(ResponseInterface::class);
+    $missingPartsResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $missingPartsResponse->shouldReceive('getBody')->andReturn($missingPartsBody);
+
+    $responseBody3 = Mockery::mock(StreamInterface::class);
+    $responseBody3->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse3 = Mockery::mock(ResponseInterface::class);
+    $imageResponse3->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse3->shouldReceive('getBody')->andReturn($responseBody3);
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->times(3)
+        ->andReturn($emptyCandidatesResponse, $imageResponse3, $missingContentResponse);
+
+    $path3 = $generator->generate($this->dummyImage, 'G', 'A long description with more than five words');
+    expect(file_exists($path3))->toBeTrue();
+
+    $responseBody4 = Mockery::mock(StreamInterface::class);
+    $responseBody4->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse4 = Mockery::mock(ResponseInterface::class);
+    $imageResponse4->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse4->shouldReceive('getBody')->andReturn($responseBody4);
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->twice()
+        ->andReturn($imageResponse4, $missingPartsResponse);
+
+    $path4 = $generator->generate($this->dummyImage, 'G', 'Short');
+    expect(file_exists($path4))->toBeTrue();
+});

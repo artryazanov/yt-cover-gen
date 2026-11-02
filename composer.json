@@ -15,6 +15,7 @@
         "ext-json": "*",
         "psr/http-client": "^1.0",
         "psr/http-factory": "^1.0",
+        "psr/http-message": "^1.0 || ^2.0",
         "psr/log": "^1.0 || ^2.0 || ^3.0"
     },
     "require-dev": {
@@ -22,6 +23,11 @@
         "pestphp/pest": "^2.0 || ^3.0",
         "larastan/larastan": "^3.9",
         "laravel/pint": "^1.27"
+    },
+    "suggest": {
+        "guzzlehttp/guzzle": "PSR-18 HTTP client implementation",
+        "guzzlehttp/psr7": "PSR-17 HTTP factory implementation",
+        "illuminate/support": "Required for optional Laravel ServiceProvider integration"
     },
     "autoload": {
         "psr-4": {
@@ -43,7 +49,13 @@
     "minimum-stability": "dev",
     "prefer-stable": true,
     "scripts": {
-        "test": "./vendor/bin/pest"
+        "test": "./vendor/bin/pest",
+        "test-coverage": "./vendor/bin/pest --coverage",
+        "analyse": "./vendor/bin/phpstan analyse --memory-limit=2G",
+        "phpstan": "./vendor/bin/phpstan analyse --memory-limit=2G",
+        "lint": "./vendor/bin/pint --test",
+        "format": "./vendor/bin/pint",
+        "pint": "./vendor/bin/pint"
     },
     "config": {
         "allow-plugins": {

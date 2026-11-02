@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Artryazanov\YtCoverGen\Generators;
 
 use Artryazanov\YtCoverGen\Enums\GeminiAspectRatioEnum;
@@ -8,18 +10,26 @@ use Artryazanov\YtCoverGen\Enums\GeminiResolutionEnum;
 use Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum;
 use Artryazanov\YtCoverGen\Exceptions\GeminiResponseException;
 use Artryazanov\YtCoverGen\Support\ImageProcessor;
+use Psr\Http\Client\ClientExceptionInterface;
+use Psr\Http\Client\ClientInterface;
+use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Throwable;
 
 class GeminiCoverGenerator extends AbstractCoverGenerator
 {
-    private const DEFAULT_MODEL = GeminiImageModelEnum::GEMINI_3_1_FLASH_IMAGE->value;
+    private const DEFAULT_MODEL = GeminiImageModelEnum::GEMINI_NANO_BANANA_2_1->value;
 
-    private mixed $httpClient;
+    private const DEFAULT_TEXT_MODEL = GeminiTextModelEnum::GEMINI_4_ARGON->value;
 
-    private mixed $requestFactory;
+    private ?ClientInterface $httpClient;
 
-    private mixed $streamFactory;
+    private ?RequestFactoryInterface $requestFactory;
+
+    private ?StreamFactoryInterface $streamFactory;
 
     private ?string $apiKey;
 
@@ -29,39 +39,58 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
 
     public function __construct(
         ImageProcessor $imageProcessor,
-        string $outputPath = '/tmp',
-        ?string $model = null,
-        ?string $textModel = null,
-        $httpClient = null, // PSR Client
-        $requestFactory = null, // PSR RequestFactory
-        $streamFactory = null, // PSR StreamFactory
+        ?string $outputPath = null,
+        GeminiImageModelEnum|string|null $model = null,
+        GeminiTextModelEnum|string|null $textModel = null,
+        ?ClientInterface $httpClient = null,
+        ?RequestFactoryInterface $requestFactory = null,
+        ?StreamFactoryInterface $streamFactory = null,
         ?string $apiKey = null,
-        ?string $aspectRatio = null,
-        ?string $resolution = null
+        GeminiAspectRatioEnum|string|null $aspectRatio = null,
+        GeminiResolutionEnum|string|null $resolution = null,
+        ?LoggerInterface $logger = null
     ) {
+        $resolvedModel = $model instanceof GeminiImageModelEnum
+            ? $model->value
+            : ($model ?: self::DEFAULT_MODEL);
+
+        $resolvedTextModel = $textModel instanceof GeminiTextModelEnum
+            ? $textModel->value
+            : ($textModel ?: self::DEFAULT_TEXT_MODEL);
+
         parent::__construct(
             $imageProcessor,
-            $outputPath,
-            $model ?? self::DEFAULT_MODEL,
-            $textModel ?? GeminiTextModelEnum::GEMINI_3_1_PRO_PREVIEW->value
+            $outputPath ?: sys_get_temp_dir(),
+            $resolvedModel,
+            $resolvedTextModel,
+            $logger
         );
 
         $this->httpClient = $httpClient;
         $this->requestFactory = $requestFactory;
         $this->streamFactory = $streamFactory;
         $this->apiKey = $apiKey;
-        $this->aspectRatio = $aspectRatio ?: getenv('YT_COVER_GEN_GEMINI_ASPECT_RATIO') ?: GeminiAspectRatioEnum::RATIO_16_9->value;
-        $this->resolution = $resolution ?: getenv('YT_COVER_GEN_GEMINI_RESOLUTION') ?: GeminiResolutionEnum::RES_1K->value;
+
+        $resolvedAspectRatio = $aspectRatio instanceof GeminiAspectRatioEnum
+            ? $aspectRatio->value
+            : $aspectRatio;
+
+        $resolvedResolution = $resolution instanceof GeminiResolutionEnum
+            ? $resolution->value
+            : $resolution;
+
+        $this->aspectRatio = $resolvedAspectRatio
+            ?: $this->getEnvValue('YT_COVER_GEN_GEMINI_ASPECT_RATIO')
+            ?: GeminiAspectRatioEnum::RATIO_16_9->value;
+
+        $this->resolution = $resolvedResolution
+            ?: $this->getEnvValue('YT_COVER_GEN_GEMINI_RESOLUTION')
+            ?: GeminiResolutionEnum::RES_1K->value;
     }
 
     protected function doGenerate(string $imagePath, string $prompt, ?string $gameCoverPath = null): string
     {
-        if (! $this->httpClient || ! $this->apiKey) {
-            throw new RuntimeException('PSR Client and API Key required for Gemini models.');
-        }
-
         $imageBase64 = $this->imageProcessor->imageToBase64($imagePath);
-
         $mimeType = $this->imageProcessor->getMimeType($imagePath);
 
         $parts = [
@@ -124,22 +153,25 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
             ],
         ];
 
-        // ExtendedGeminiClient::editImage does NOT add x-goog-api-key header, it uses query param only.
         $response = $this->sendGeminiRequest($this->model, $payload);
+        $bodyContents = $response->getBody()->getContents();
 
         if ($response->getStatusCode() !== 200) {
-            throw new GeminiResponseException('Gemini API Error: '.$response->getBody()->getContents());
+            throw new GeminiResponseException('Gemini API Error: '.$bodyContents);
         }
 
-        $json = json_decode($response->getBody()->getContents(), true);
+        $json = json_decode($bodyContents, true);
+        $imageData = is_array($json) ? $this->extractImageFromResponse($json) : null;
 
-        // Extract image data manually
-        foreach ($json['candidates'][0]['content']['parts'] ?? [] as $part) {
-            if (isset($part['inlineData']['data'])) {
-                $imageData = base64_decode($part['inlineData']['data']);
+        if ($imageData !== null) {
+            $filename = 'gemini_beta_'.time().'_'.uniqid().'.jpg';
 
-                return $this->imageProcessor->processAndSave($imageData, $this->outputPath, 'gemini_beta_'.time().'.jpg');
-            }
+            return $this->imageProcessor->processAndSave(
+                $imageData,
+                $this->outputPath,
+                $filename,
+                $this->aspectRatio
+            );
         }
 
         throw new GeminiResponseException('No image found in Gemini Beta response. Response: '.json_encode($json));
@@ -162,20 +194,26 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
             ],
         ];
 
-        if (! $this->httpClient || ! $this->apiKey) {
+        try {
+            $response = $this->sendGeminiRequest($this->textModel, $payload);
+        } catch (Throwable $e) {
+            $this->logger?->warning('Failed to generate short title via Gemini API: '.$e->getMessage());
+
             return $videoDescription;
         }
 
-        $response = $this->sendGeminiRequest($this->textModel, $payload);
-
         if ($response->getStatusCode() !== 200) {
+            $this->logger?->warning('Gemini short title generation returned non-200 status: '.$response->getStatusCode());
+
             return $videoDescription;
         }
 
         $json = json_decode($response->getBody()->getContents(), true);
-        $title = $json['candidates'][0]['content']['parts'][0]['text'] ?? $videoDescription;
+        $title = (is_array($json) ? $this->extractTextFromResponse($json) : null) ?? $videoDescription;
 
-        return trim(trim($title, '"\' '));
+        $cleanedTitle = trim(trim($title, '"\' '));
+
+        return $cleanedTitle !== '' ? $cleanedTitle : $videoDescription;
     }
 
     protected function buildPrompt(string $gameName, string $generatedTitle, string $originalDescription, ?string $gameCoverPath = null): string
@@ -193,7 +231,7 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
         $prompt .= "    1. HEADLINE: Render EXACTLY this text: \"$generatedTitle\". Do not change a single letter. Make the text MASSIVE and DOMINANT.\r\n";
         $prompt .= "    2. LOGO: Integrate the official \"$gameName\" logo in one corner. Make the logo OVERSIZED.\r\n";
 
-        if ($gameCoverPath) {
+        if ($gameCoverPath && file_exists($gameCoverPath)) {
             $prompt .= "       IMPORTANT: I have provided a second image which is the official game cover. Use the logo from that second image as the EXACT reference for drawing the logo.\r\n";
         }
 
@@ -210,10 +248,6 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
 
     protected function generateCleanLogo(string $originalLogoPath, string $cachePath): string
     {
-        if (! $this->httpClient || ! $this->apiKey) {
-            throw new RuntimeException('PSR Client and API Key required for Gemini models.');
-        }
-
         $imageBase64 = $this->imageProcessor->imageToBase64($originalLogoPath);
         $mimeType = $this->imageProcessor->getMimeType($originalLogoPath);
 
@@ -250,33 +284,30 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
         ];
 
         $response = $this->sendGeminiRequest($this->model, $payload);
+        $bodyContents = $response->getBody()->getContents();
 
         if ($response->getStatusCode() !== 200) {
-            throw new GeminiResponseException('Gemini API Error (Logo Extraction): '.$response->getBody()->getContents());
+            throw new GeminiResponseException('Gemini API Error (Logo Extraction): '.$bodyContents);
         }
 
-        $json = json_decode($response->getBody()->getContents(), true);
+        $json = json_decode($bodyContents, true);
+        $imageData = is_array($json) ? $this->extractImageFromResponse($json) : null;
 
-        foreach ($json['candidates'][0]['content']['parts'] ?? [] as $part) {
-            if (isset($part['inlineData']['data'])) {
-                $imageData = base64_decode($part['inlineData']['data']);
+        if ($imageData !== null) {
+            $dir = dirname($cachePath);
+            $filename = basename($cachePath);
 
-                $dir = dirname($cachePath);
-                $filename = basename($cachePath);
-
-                return $this->imageProcessor->saveRawImage($imageData, $dir, $filename);
-            }
+            return $this->imageProcessor->saveRawImage($imageData, $dir, $filename);
         }
 
         throw new GeminiResponseException('No image found in Gemini Beta response during logo extraction. Response: '.json_encode($json));
     }
 
+    /**
+     * @return array{is_valid: bool, remarks: string}
+     */
     protected function validateGeneratedCover(string $generatedImagePath, string $gameName, string $shortTitle): array
     {
-        if (! $this->httpClient || ! $this->apiKey) {
-            return ['is_valid' => true, 'remarks' => ''];
-        }
-
         $imageBase64 = $this->imageProcessor->imageToBase64($generatedImagePath);
         $mimeType = $this->imageProcessor->getMimeType($generatedImagePath);
 
@@ -309,41 +340,147 @@ class GeminiCoverGenerator extends AbstractCoverGenerator
             ],
         ];
 
-        $response = $this->sendGeminiRequest($this->textModel, $payload);
+        try {
+            $response = $this->sendGeminiRequest($this->textModel, $payload);
+        } catch (Throwable $e) {
+            $this->logger?->warning('Failed to validate cover via Gemini API: '.$e->getMessage());
+
+            return ['is_valid' => true, 'remarks' => ''];
+        }
 
         if ($response->getStatusCode() !== 200) {
+            $this->logger?->warning('Gemini cover validation returned non-200 status: '.$response->getStatusCode());
+
             return ['is_valid' => true, 'remarks' => ''];
         }
 
         $json = json_decode($response->getBody()->getContents(), true);
-        $text = $json['candidates'][0]['content']['parts'][0]['text'] ?? '';
+        $text = (is_array($json) ? $this->extractTextFromResponse($json) : null) ?? '';
 
-        $result = json_decode($text, true);
+        $cleanText = trim($text);
+        if (preg_match('/^```(?:json)?\s*(.*?)\s*```$/is', $cleanText, $matches)) {
+            $cleanText = $matches[1];
+        }
 
-        if (json_last_error() === JSON_ERROR_NONE && isset($result['is_valid'])) {
+        $result = json_decode($cleanText, true);
+
+        if (json_last_error() === JSON_ERROR_NONE && is_array($result) && isset($result['is_valid'])) {
             return [
                 'is_valid' => (bool) $result['is_valid'],
-                'remarks' => (string) ($result['remarks'] ?? ''),
+                'remarks' => isset($result['remarks']) && is_scalar($result['remarks']) ? (string) $result['remarks'] : '',
             ];
         }
 
         return ['is_valid' => true, 'remarks' => ''];
     }
 
+    /**
+     * @param  array<string, mixed>  $payload
+     */
     private function sendGeminiRequest(string $modelName, array $payload): ResponseInterface
     {
         if (! $this->httpClient || ! $this->apiKey) {
             throw new RuntimeException('PSR Client and API Key required for Gemini models.');
         }
 
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/{$modelName}:generateContent?key={$this->apiKey}";
+        if (! $this->requestFactory || ! $this->streamFactory) {
+            throw new RuntimeException('PSR RequestFactory and StreamFactory required for Gemini models.');
+        }
+
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/{$modelName}:generateContent";
 
         $request = $this->requestFactory->createRequest('POST', $url)
-            ->withHeader('Content-Type', 'application/json');
+            ->withHeader('Content-Type', 'application/json')
+            ->withHeader('x-goog-api-key', $this->apiKey);
 
-        $body = $this->streamFactory->createStream(json_encode($payload));
+        $body = $this->streamFactory->createStream(json_encode($payload, JSON_THROW_ON_ERROR));
         $request = $request->withBody($body);
 
-        return $this->httpClient->sendRequest($request);
+        try {
+            return $this->httpClient->sendRequest($request);
+        } catch (ClientExceptionInterface $e) {
+            throw new GeminiResponseException('Gemini HTTP Client Error: '.$e->getMessage(), $e->getCode(), $e);
+        }
+    }
+
+    /**
+     * Extract binary image data from a Gemini response, ignoring thinking parts.
+     *
+     * @param  array<mixed, mixed>  $json
+     */
+    private function extractImageFromResponse(array $json): ?string
+    {
+        foreach ($this->extractPartsFromResponse($json) as $part) {
+            $inlineData = $part['inlineData'] ?? $part['inline_data'] ?? null;
+            if (! is_array($inlineData)) {
+                continue;
+            }
+
+            $base64Data = $inlineData['data'] ?? null;
+            if (is_string($base64Data) && $base64Data !== '') {
+                $decoded = base64_decode($base64Data, true);
+                if ($decoded !== false && $decoded !== '') {
+                    return $decoded;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Extract text output from a Gemini response, ignoring thinking parts.
+     *
+     * @param  array<mixed, mixed>  $json
+     */
+    private function extractTextFromResponse(array $json): ?string
+    {
+        foreach ($this->extractPartsFromResponse($json) as $part) {
+            if (isset($part['text']) && is_string($part['text'])) {
+                return $part['text'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Extract non-thinking parts array from a decoded Gemini response.
+     *
+     * @param  array<mixed, mixed>  $json
+     * @return list<array<mixed, mixed>>
+     */
+    private function extractPartsFromResponse(array $json): array
+    {
+        $candidates = $json['candidates'] ?? null;
+        if (! is_array($candidates) || ! isset($candidates[0]) || ! is_array($candidates[0])) {
+            return [];
+        }
+
+        $content = $candidates[0]['content'] ?? null;
+        if (! is_array($content)) {
+            return [];
+        }
+
+        $parts = $content['parts'] ?? null;
+        if (! is_array($parts)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($parts as $part) {
+            if (is_array($part) && empty($part['thought'])) {
+                $result[] = $part;
+            }
+        }
+
+        return $result;
+    }
+
+    private function getEnvValue(string $key): ?string
+    {
+        $value = $_ENV[$key] ?? $_SERVER[$key] ?? getenv($key);
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 }
