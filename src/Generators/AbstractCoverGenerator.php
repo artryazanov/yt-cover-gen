@@ -13,6 +13,8 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
 {
     protected const MAX_WORDS_FOR_DIRECT_OUTPUT = 5;
 
+    protected const MAX_CHARS_FOR_DIRECT_OUTPUT = 30;
+
     protected ImageProcessor $imageProcessor;
 
     protected string $outputPath;
@@ -43,10 +45,7 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
             throw new RuntimeException("Image file not found: $imagePath");
         }
 
-        $words = preg_split('/\s+/u', trim($videoDescription), -1, PREG_SPLIT_NO_EMPTY);
-        $wordCount = is_array($words) ? count($words) : 0;
-
-        if ($wordCount <= self::MAX_WORDS_FOR_DIRECT_OUTPUT) {
+        if (! $this->shouldGenerateShortTitle($videoDescription)) {
             $shortTitle = $videoDescription;
         } else {
             $shortTitle = $this->generateShortTitle($gameName, $videoDescription);
@@ -105,12 +104,51 @@ abstract class AbstractCoverGenerator implements CoverGeneratorInterface
      */
     abstract protected function validateGeneratedCover(string $generatedImagePath, string $gameName, string $shortTitle): array;
 
+    protected function shouldGenerateShortTitle(string $videoDescription): bool
+    {
+        $trimmed = trim($videoDescription);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        if ((int) preg_match_all('/./us', $trimmed) > self::MAX_CHARS_FOR_DIRECT_OUTPUT) {
+            return true;
+        }
+
+        $words = preg_split('/[\s\-–—|:]+/u', $trimmed, -1, PREG_SPLIT_NO_EMPTY);
+        $wordCount = is_array($words) ? count($words) : 0;
+
+        return $wordCount > self::MAX_WORDS_FOR_DIRECT_OUTPUT;
+    }
+
     protected function getShortTitleSystemPrompt(string $gameName, string $videoDescription): string
     {
-        return "Condense the provided text into a short, punchy 2-5 word clickbaity phrase for a YouTube gaming video thumbnail.\n\n"
+        return "You are an expert YouTube gaming thumbnail copywriter.\n"
+            ."Turn the provided video title/description into a short, high-CTR thumbnail headline that fits comfortably on a cover image.\n\n"
             ."Game: {$gameName}\n"
             ."Input: {$videoDescription}\n\n"
-            .'Output ONLY the final short phrase, without quotes, introductions, or explanations.';
+            ."Follow these strict rules:\n"
+            ."1. PRESERVE CONCRETE SPECIFICS (CRITICAL):\n"
+            ."   - If the input mentions a specific part of the game (Chapter/Part/Episode/Act number, Mission/Quest name, Character/Boss name, Location/Area, or specific Build/Item), you MUST keep that specific subject as the core of the headline.\n"
+            ."   - NEVER replace a specific chapter, mission, location, or character with a generic abstract cliché (e.g., NEVER turn \"Chapter 12 - All That Remains\" into \"NOTHING LEFT TO LOSE?!\").\n"
+            ."   - Keep the concrete title/subject recognizable and enhance it with clickbait energy, intrigue, or a short hook (e.g., \"CH. 12: ALL THAT REMAINS?!\" or \"ALL THAT REMAINS: THE TRAP!\").\n"
+            ."   - Use compact prefixes like \"CH. 12:\" or \"EP. 5:\" when needed so both the number and mission/hook fit comfortably.\n"
+            ."2. VISUAL FIT & LENGTH DECISION:\n"
+            ."   - Target 2–5 words and strictly at most 30 characters so the text renders in massive, readable font on the thumbnail.\n"
+            ."   - Decide intelligently: if a concrete title already fits well within 30 characters, keep its core wording and only polish its formatting/punctuation for clickbait impact; if it is too long, condense it while preserving the specific subject.\n"
+            ."3. STRIP SEO NOISE & GAME TITLE:\n"
+            ."   - Remove generic metadata like \"Walkthrough\", \"Gameplay\", \"No Commentary\", \"Let's Play\", \"4K\", \"60FPS\", and do NOT include the game name \"{$gameName}\" (the game logo is rendered separately).\n"
+            ."   - If the input is a generic walkthrough without specific chapters/missions (e.g. \"FULL GAME - Walkthrough\"), create a punchy headline for that format (e.g. \"FULL GAME WALKTHROUGH!\").\n\n"
+            ."Examples:\n"
+            ."- Input: \"Chapter 12 - All That Remains | A Plague Tale: Innocence | Walkthrough, Gameplay, No Commentary, 4K\"\n"
+            ."  Output: CH. 12: ALL THAT REMAINS?!\n"
+            ."- Input: \"Chapter 14 - Investigating the Secret Underground Cathedral\"\n"
+            ."  Output: CH. 14: CATHEDRAL SECRET!\n"
+            ."- Input: \"Shadowheart Complete Character Review and Best Cleric Build\"\n"
+            ."  Output: SHADOWHEART: BEST BUILD?!\n"
+            ."- Input: \"Fighting Malenia Blade of Miquella Boss Fight\"\n"
+            ."  Output: MALENIA: IMPOSSIBLE BOSS?!\n\n"
+            .'Output ONLY the final headline phrase in UPPERCASE, without quotes, introductions, or explanations.';
     }
 
     abstract protected function generateCleanLogo(string $originalLogoPath, string $cachePath): string;

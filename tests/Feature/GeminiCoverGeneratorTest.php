@@ -898,3 +898,144 @@ it('handles validation network exception and invalid JSON response and logs warn
     $path4 = $generator->generate($this->dummyImage, 'G', 'Short');
     expect(file_exists($path4))->toBeTrue();
 });
+
+it('keeps titles with up to 5 words and 30 characters directly and ignores standalone dash separators', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+
+    $capturedBodies = [];
+    $this->streamFactory->shouldReceive('createStream')
+        ->andReturnUsing(function (string $content) use (&$capturedBodies) {
+            $capturedBodies[] = $content;
+
+            return Mockery::mock(StreamInterface::class);
+        });
+
+    $img = imagecreatetruecolor(10, 10);
+    ob_start();
+    imagejpeg($img);
+    $b64 = base64_encode(ob_get_clean());
+    unset($img);
+    $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse = Mockery::mock(ResponseInterface::class);
+    $imageResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse->shouldReceive('getBody')->andReturn($responseBody);
+
+    // 2 calls for "Chapter 12 - All That Remains" (5 words, 29 chars)
+    // + 2 calls for empty string "   "
+    // + 2 calls for separator-only string " - | — – : "
+    // + 2 calls for exact 30-char boundary "Chapter 12: All That Remains!!" (5 words, 30 chars)
+    // + 2 calls for multibyte UTF-8 string "Глава 12 — Всё что осталось" (4 words, 27 Unicode chars, 49 bytes)
+    $this->httpClient->shouldReceive('sendRequest')
+        ->times(10)
+        ->andReturn(
+            $imageResponse,
+            $this->validationResponse,
+            $imageResponse,
+            $this->validationResponse,
+            $imageResponse,
+            $this->validationResponse,
+            $imageResponse,
+            $this->validationResponse,
+            $imageResponse,
+            $this->validationResponse
+        );
+
+    $path1 = $generator->generate($this->dummyImage, 'A Plague Tale: Innocence', 'Chapter 12 - All That Remains');
+    expect(file_exists($path1))->toBeTrue();
+    expect($capturedBodies[0])->toContain('Render EXACTLY this text: \"Chapter 12 - All That Remains\"');
+
+    $path2 = $generator->generate($this->dummyImage, 'A Plague Tale: Innocence', '   ');
+    expect(file_exists($path2))->toBeTrue();
+
+    $path3 = $generator->generate($this->dummyImage, 'A Plague Tale: Innocence', ' - | — – : ');
+    expect(file_exists($path3))->toBeTrue();
+
+    $exact30Chars = 'Chapter 12: All That Remains!!'; // 30 characters, 5 words
+    $path4 = $generator->generate($this->dummyImage, 'A Plague Tale: Innocence', $exact30Chars);
+    expect(file_exists($path4))->toBeTrue();
+    expect($capturedBodies[6])->toContain('Render EXACTLY this text: \"Chapter 12: All That Remains!!\"');
+
+    $utf8Under30Chars = 'Глава 12 — Всё что осталось'; // 27 Unicode chars (49 bytes), 4 words
+    $path5 = $generator->generate($this->dummyImage, 'A Plague Tale: Innocence', $utf8Under30Chars);
+    expect(file_exists($path5))->toBeTrue();
+});
+
+it('generates short title with specificity rules when input exceeds 30 characters or 5 words', function () {
+    $generator = new GeminiCoverGenerator($this->imageProcessor, $this->tempDir, null, null, $this->httpClient, $this->requestFactory, $this->streamFactory, 'key');
+
+    $request = Mockery::mock(RequestInterface::class);
+    $request->shouldReceive('withHeader')->andReturnSelf();
+    $request->shouldReceive('withBody')->andReturnSelf();
+    $this->requestFactory->shouldReceive('createRequest')->andReturn($request);
+
+    $capturedBodies = [];
+    $this->streamFactory->shouldReceive('createStream')
+        ->andReturnUsing(function (string $content) use (&$capturedBodies) {
+            $capturedBodies[] = $content;
+
+            return Mockery::mock(StreamInterface::class);
+        });
+
+    $img = imagecreatetruecolor(10, 10);
+    ob_start();
+    imagejpeg($img);
+    $b64 = base64_encode(ob_get_clean());
+    unset($img);
+    $jsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['inlineData' => ['mime_type' => 'image/jpeg', 'data' => $b64]]]]]]]);
+    $responseBody = Mockery::mock(StreamInterface::class);
+    $responseBody->shouldReceive('getContents')->andReturn($jsonResponse);
+    $imageResponse = Mockery::mock(ResponseInterface::class);
+    $imageResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $imageResponse->shouldReceive('getBody')->andReturn($responseBody);
+
+    $textJsonResponse = json_encode(['candidates' => [['content' => ['parts' => [['text' => 'SHADOWHEART: BEST BUILD?!']]]]]]);
+    $textResponseBody = Mockery::mock(StreamInterface::class);
+    $textResponseBody->shouldReceive('getContents')->andReturn($textJsonResponse);
+    $textResponse = Mockery::mock(ResponseInterface::class);
+    $textResponse->shouldReceive('getStatusCode')->andReturn(200);
+    $textResponse->shouldReceive('getBody')->andReturn($textResponseBody);
+
+    $this->httpClient->shouldReceive('sendRequest')
+        ->times(9)
+        ->andReturn(
+            $textResponse,
+            $imageResponse,
+            $this->validationResponse,
+            $textResponse,
+            $imageResponse,
+            $this->validationResponse,
+            $textResponse,
+            $imageResponse,
+            $this->validationResponse
+        );
+
+    // 4 words, 37 characters (> 30 chars)
+    $path = $generator->generate($this->dummyImage, 'Baldur\'s Gate 3', 'Shadowheart Complete Character Review');
+    expect(file_exists($path))->toBeTrue();
+    expect($capturedBodies[0])
+        ->toContain('Game: Baldur\'s Gate 3')
+        ->toContain('Input: Shadowheart Complete Character Review')
+        ->toContain('1. PRESERVE CONCRETE SPECIFICS (CRITICAL):')
+        ->toContain('NEVER turn \"Chapter 12 - All That Remains\" into \"NOTHING LEFT TO LOSE?!\"')
+        ->toContain('2. VISUAL FIT & LENGTH DECISION:')
+        ->toContain('strictly at most 30 characters')
+        ->toContain('3. STRIP SEO NOISE & GAME TITLE:')
+        ->toContain('CH. 12: ALL THAT REMAINS?!')
+        ->toContain('Output ONLY the final headline phrase in UPPERCASE');
+    expect($capturedBodies[1])->toContain('Render EXACTLY this text: \"SHADOWHEART: BEST BUILD?!\"');
+
+    // Exact 31-character boundary (4 words, 31 chars > 30 chars)
+    $path2 = $generator->generate($this->dummyImage, 'Baldur\'s Gate 3', 'Shadowheart Complete Build Test');
+    expect(file_exists($path2))->toBeTrue();
+
+    // 6 words, 23 characters (<= 30 chars, > 5 words)
+    $path3 = $generator->generate($this->dummyImage, 'Baldur\'s Gate 3', 'Act 1 Part 2 Boss Fight');
+    expect(file_exists($path3))->toBeTrue();
+});
