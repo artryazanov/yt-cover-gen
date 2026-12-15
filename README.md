@@ -22,7 +22,7 @@ It leverages powerful AI vision and image editing capabilities to analyze a scre
 
 - **Framework Agnostic**: Can be used standalone in any PHP 8.2+ project via standard PSR interfaces.
 - **Laravel Integration**: Includes an optional Service Provider and configuration publishing.
-- **Configurable Models**: Supports `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image`, `gemini-3-pro-image` for image generation, and `gemini-4-argon` (default) or `gemini-3.1-pro-preview` for text generation and validation.
+- **Configurable Models**: Supports `gemini-nano-banana-3` (default), `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3-pro-image` for image generation, and `gemini-4-carbon` (default), `gemini-4-argon`, `gemini-3.1-pro-preview` for text generation and validation.
 - **Smart Text Generation**: If the input title is already compact (`<= 5` words and `<= 30` characters, ignoring standalone separator tokens like `-` or `|`), it is used directly to save API tokens and time. If it is longer, a text LLM condenses it into a short, punchy 2–5 word (up to 30 characters) clickbait headline while strictly preserving concrete specifics (chapters, missions, locations, characters, or bosses) and stripping SEO boilerplate.
 - **Smart Logo Extraction**: Optionally pass an official game cover to accurately reproduce the game's logo in the thumbnail. The generator uses AI to isolate a clean logo from the cover and caches it by MD5 hash to prevent unwanted cover art elements from bleeding into the final thumbnail.
 - **Self-Correcting Validation Loop**: Automatically evaluates the generated thumbnail using a vision-language model to check for AI artifacts, spelling errors, and readability. If the thumbnail fails validation, it cleans up the rejected file and regenerates up to 3 times with specific correction instructions.
@@ -60,8 +60,8 @@ composer require artryazanov/yt-cover-gen
     ```env
     # Gemini Configuration
     GEMINI_API_KEY=AIza...
-    YT_COVER_GEN_GEMINI_MODEL=gemini-nano-banana-2.1
-    YT_COVER_GEN_GEMINI_TEXT_MODEL=gemini-4-argon
+    YT_COVER_GEN_GEMINI_MODEL=gemini-nano-banana-3
+    YT_COVER_GEN_GEMINI_TEXT_MODEL=gemini-4-carbon
     YT_COVER_GEN_GEMINI_ASPECT_RATIO=16:9
     YT_COVER_GEN_GEMINI_RESOLUTION=1K
     ```
@@ -127,11 +127,11 @@ $generator = CoverGeneratorFactory::createGemini(
     $httpFactory,                                 // PSR-17 RequestFactoryInterface
     $httpFactory,                                 // PSR-17 StreamFactoryInterface
     '/path/to/output/dir',                        // Optional output directory (defaults to sys_get_temp_dir())
-    GeminiImageModelEnum::GEMINI_NANO_BANANA_2_1, // Optional image model (Enum or string)
-    GeminiTextModelEnum::GEMINI_4_ARGON,          // Optional text/validation model (Enum or string)
+    GeminiImageModelEnum::GEMINI_NANO_BANANA_3,   // Optional image model (Enum or string)
+    GeminiTextModelEnum::GEMINI_4_CARBON,         // Optional text/validation model (Enum or string)
     GeminiAspectRatioEnum::RATIO_16_9,            // Optional aspect ratio (Enum or string)
     GeminiResolutionEnum::RES_1K,                 // Optional resolution (Enum or string)
-    $logger                                       // Optional PSR-3 LoggerInterface
+    null                                          // Optional PSR-3 LoggerInterface
 );
 
 $path = $generator->generate('screenshot.jpg', 'My Game', 'Awesome Video', 'cover.jpg');
@@ -140,12 +140,14 @@ $path = $generator->generate('screenshot.jpg', 'My Game', 'Awesome Video', 'cove
 ## Supported Enums & Options
 
 ### Image Models (`Artryazanov\YtCoverGen\Enums\GeminiImageModelEnum`)
-- `gemini-nano-banana-2.1` (Default)
+- `gemini-nano-banana-3` (Default)
+- `gemini-nano-banana-2.1`
 - `gemini-3.1-flash-image`
 - `gemini-3-pro-image`
 
 ### Text & Validation Models (`Artryazanov\YtCoverGen\Enums\GeminiTextModelEnum`)
-- `gemini-4-argon` (Default)
+- `gemini-4-carbon` (Default)
+- `gemini-4-argon`
 - `gemini-3.1-pro-preview`
 
 ### Aspect Ratios (`Artryazanov\YtCoverGen\Enums\GeminiAspectRatioEnum`)

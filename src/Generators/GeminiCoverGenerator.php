@@ -21,9 +21,9 @@ use Throwable;
 
 class GeminiCoverGenerator extends AbstractCoverGenerator
 {
-    private const DEFAULT_MODEL = GeminiImageModelEnum::GEMINI_NANO_BANANA_2_1->value;
+    private const DEFAULT_MODEL = GeminiImageModelEnum::GEMINI_NANO_BANANA_3->value;
 
-    private const DEFAULT_TEXT_MODEL = GeminiTextModelEnum::GEMINI_4_ARGON->value;
+    private const DEFAULT_TEXT_MODEL = GeminiTextModelEnum::GEMINI_4_CARBON->value;
 
     private ?ClientInterface $httpClient;
 

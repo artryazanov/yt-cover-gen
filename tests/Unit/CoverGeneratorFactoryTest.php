@@ -38,8 +38,8 @@ it('creates Gemini generator accepting BackedEnum instances and logger', functio
         $requestFactory,
         $streamFactory,
         sys_get_temp_dir(),
-        GeminiImageModelEnum::GEMINI_NANO_BANANA_2_1,
-        GeminiTextModelEnum::GEMINI_4_ARGON,
+        GeminiImageModelEnum::GEMINI_NANO_BANANA_3,
+        GeminiTextModelEnum::GEMINI_4_CARBON,
         GeminiAspectRatioEnum::RATIO_9_16,
         GeminiResolutionEnum::RES_2K,
         $logger

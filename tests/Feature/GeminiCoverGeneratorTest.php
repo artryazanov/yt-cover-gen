@@ -83,8 +83,8 @@ it('generates cover using Gemini Beta API with x-goog-api-key header', function 
     $generator = new GeminiCoverGenerator(
         $this->imageProcessor,
         $this->tempDir,
-        null, // defaults to gemini-nano-banana-2.1
-        null, // defaults to gemini-4-argon
+        null, // defaults to gemini-nano-banana-3
+        null, // defaults to gemini-4-carbon
         $this->httpClient,
         $this->requestFactory,
         $this->streamFactory,
@@ -97,12 +97,12 @@ it('generates cover using Gemini Beta API with x-goog-api-key header', function 
     $request->shouldReceive('withBody')->andReturnSelf();
 
     $this->requestFactory->shouldReceive('createRequest')
-        ->with('POST', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-argon:generateContent')
+        ->with('POST', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent')
         ->twice()
         ->andReturn($request);
 
     $this->requestFactory->shouldReceive('createRequest')
-        ->with('POST', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent')
+        ->with('POST', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent')
         ->once()
         ->andReturn($request);
 

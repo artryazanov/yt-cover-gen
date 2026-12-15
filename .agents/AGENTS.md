@@ -5,7 +5,7 @@
 *   **PHP Version:** 8.2+ (tested on PHP 8.2, 8.3, 8.4, 8.5)
 *   **Required Extensions:** `ext-gd`, `ext-json`
 *   **PSR Standards:** PSR-3 (`psr/log`), PSR-7 (`psr/http-message`), PSR-17 (`psr/http-factory`), PSR-18 (`psr/http-client`)
-*   **Default AI Models:** Google Gemini (`gemini-nano-banana-2.1` for image generation & logo extraction, `gemini-4-argon` for short title generation & cover validation)
+*   **Default AI Models:** Google Gemini (`gemini-nano-banana-3` for image generation & logo extraction, `gemini-4-carbon` for short title generation & cover validation)
 
 ## Code Style, Linting & Static Analysis
 *   **Conventions:** Follow standard PSR-12 / Laravel Pint conventions (`composer lint` to check, `composer format` to fix).
@@ -20,7 +20,7 @@
 *   **Running Tests:** Use `composer test` (or `./vendor/bin/pest`). To run with coverage, use `composer test-coverage` (or `./vendor/bin/pest --coverage` with PCOV/Xdebug enabled).
 
 ## Architecture, Security & Image Processing
-*   **Framework Agnosticism:** Core classes (`src/Generators/*`, `src/Support/*`, `src/Contracts/*`, `src/Enums/*`, `src/CoverGeneratorFactory.php`) must remain completely independent of Laravel (`Illuminate\*`) and global framework helpers (`env()`, `storage_path()`, `config_path()`). Keep Laravel-specific code strictly isolated inside `src/Integrations/Laravel/YtCoverGenServiceProvider.php` and `config/yt-cover-gen.php`.
+*   **Framework Agnosticism:** Core classes (`src/Generators/*`, `src/Support/*`, `src/Contracts/*`, `src/Enums/*`, `src/Exceptions/*`, `src/CoverGeneratorFactory.php`) must remain completely independent of Laravel (`Illuminate\*`) and global framework helpers (`env()`, `storage_path()`, `config_path()`). Keep Laravel-specific code strictly isolated inside `src/Integrations/Laravel/YtCoverGenServiceProvider.php` and `config/yt-cover-gen.php`.
 *   **API Key Security:** Never pass `GEMINI_API_KEY` in URL query parameters (`?key=...`). Always send it via the `x-goog-api-key` HTTP header to prevent credential leaks in HTTP client logs and exception stack traces.
 *   **Fault Tolerance & Self-Correction:**
     *   Auxiliary steps (`generateShortTitle()` and `validateGeneratedCover()`) must catch `Throwable` / `ClientExceptionInterface`, log warnings via the optional PSR-3 `LoggerInterface`, and gracefully fall back without breaking cover generation.
